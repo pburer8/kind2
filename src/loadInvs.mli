@@ -17,4 +17,4 @@
 *)
 
 (** Load cached invariants *)
-val load_cached_invariants : TransSys.t -> TransSys.t
+val load_cached_invariants : TransSys.t -> Analysis.param -> TransSys.t

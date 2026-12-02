@@ -1390,7 +1390,7 @@ let run in_sys =
             | false -> sys
             | true -> 
 
-              LoadInvs.load_cached_invariants sys
+              LoadInvs.load_cached_invariants sys param
         in
 
         (* Format.printf "%a" (TSys.pp_print_subsystems true) sys; *)

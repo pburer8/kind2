@@ -922,6 +922,33 @@ module RunMCS: PostAnalysis = struct
     )
 end
 
+(* Callee scopes abstracted by their contracts in this analysis (the top
+   itself excluded), as sorted file-safe atoms. *)
+let abstraction_key param =
+  let info = Analysis.info_of_param param in
+  Scope.Map.fold
+    (fun scope abstracted acc ->
+       if abstracted && scope <> info.Analysis.top
+       then NativeInput.scope_atom scope :: acc else acc)
+    info.Analysis.abstraction_map []
+  |> List.sort_uniq compare
+
+(* Input newest first. Keeps the newest entry per key, returns oldest first. *)
+let dedupe_by_key items =
+  let seen = Hashtbl.create 8 in
+  List.filter
+    (fun (k, _) ->
+       if Hashtbl.mem seen k then false else (Hashtbl.add seen k () ; true))
+    items
+  |> List.rev
+
+let analysis_text ~abstract ~system ~invs =
+  String.concat "\n"
+    ( [ "(analysis";
+        "(abstract" ^ String.concat "" (List.map (fun a -> " " ^ a) abstract) ^ ")";
+        system ]
+      @ invs
+      @ [ ")" ] )
 
 module RunCacheInvs : PostAnalysis = struct
   let name = "cacheinvs"
@@ -941,48 +968,58 @@ module RunCacheInvs : PostAnalysis = struct
       svs
       NativeInput.pp_print_term inv
 
-  let run in_sys param _ results =
+    let inv_line inv =
+    NativeInput.strip_call_ids (Format.asprintf "%a" pp_inv inv)
+
+  let run _in_sys param _ results =
     let top = (Analysis.info_of_param param).Analysis.top in
-
-    last_result in_sys results top
-    |> Res.chain (fun { Analysis.sys } ->
-
-      try (
-        let _, invs_min =
-          CertifChecker.minimize_invariants sys None None
+    let past = try Analysis.results_find top results with Not_found -> [] in
+    match past with
+    | [] -> Ok ()
+    | newest :: _ ->
+      if not (Flags.cache_invs ()) then Ok ()
+      else begin
+        mk_dir (Flags.output_dir ()) ;
+        let variants =
+          past
+          |> List.map (fun r -> (abstraction_key r.Analysis.param, r))
+          |> dedupe_by_key
         in
-        match Flags.cache_invs () with
-        | false -> Ok ()
-        | true ->
-          mk_dir (Flags.output_dir ());
-
-          (* One file per node. *)
-          let file =
-            NativeInput.cache_file_of_scope (TSys.scope_of_trans_sys sys) in
-          let oc = open_out file in
-          let fmt = Format.formatter_of_out_channel oc in
-          Format.pp_set_margin fmt 1_000_000 ;
-
-          Format.fprintf fmt "%s@." (NativeInput.structural_form sys) ;
+        let written, failed =
+          List.fold_left
+            (fun (ok, bad) (abstract, r) ->
+               try
+                 let sys = r.Analysis.sys in
+                 let _, invs =
+                   CertifChecker.minimize_invariants sys None None in
+                 let text =
+                   analysis_text ~abstract
+                     ~system:(NativeInput.structural_form sys)
+                     ~invs:(List.map inv_line invs)
+                 in
+                 (text :: ok, bad)
+               with
+               | CertifChecker.CouldNotProve err ->
+                 (ok, Format.asprintf "%t" err :: bad)
+               | e -> (ok, Printexc.to_string e :: bad))
+            ([], []) variants
+        in
+        match written, failed with
+        | [], msg :: _ ->
+          error (fun fmt ->
+              Format.fprintf fmt "Could not minimize invariants:@ %s" msg)
+        | _ ->
           List.iter
-            (fun inv ->
-              Format.fprintf fmt "%s@."
-                (NativeInput.strip_call_ids (Format.asprintf "%a" pp_inv inv)))
-            invs_min ;
-          
-          close_out oc ;
+            (fun msg ->
+               KEvent.log L_warn
+                 "Could not cache one analysis of this node:@ %s" msg)
+            failed ;
+          NativeInput.write_cache_file
+            (NativeInput.cache_file_of_scope
+               (TSys.scope_of_trans_sys newest.Analysis.sys))
+            (List.rev written) ;
           Ok ()
-      ) with
-      | CertifChecker.CouldNotProve err -> error (
-        fun fmt ->
-          Format.fprintf fmt
-            "Could not minimize invariants:@ %a" (fun fmt () -> err fmt) ()
-      )
-      | e -> error (
-        fun fmt -> Format.fprintf fmt
-          "Could not minimize invariants:@ %s" (Printexc.to_string e)
-      )
-    )
+      end
 end
 (** List of post-analysis modules. *)
 let post_analysis = [

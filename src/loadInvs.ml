@@ -584,34 +584,103 @@ in
     (List.length !kept) !dropped ;
   add_as_candidate (List.rev !kept) sys
 
-let load_cached_invariants sys =
+(* (abstract names, remaining entries) for each analysis in a node file. *)
+let analyses_of sexps =
+  let split rest =
+    let abstract =
+      match List.find_opt (head_is "abstract") rest with
+      | Some (HS.List (_ :: names)) ->
+        List.filter_map (function HS.Atom a -> Some (str a) | _ -> None) names
+      | _ -> []
+    in
+    (List.sort_uniq compare abstract,
+     List.filter (fun e -> not (head_is "abstract" e)) rest)
+  in
+  match
+    List.filter_map
+      (function
+        | HS.List (HS.Atom h :: rest) when str h = "analysis" -> Some rest
+        | _ -> None)
+      sexps
+  with
+  | [] -> if sexps = [] then [] else [ ([], sexps) ]  (* older single-analysis file *)
+  | l -> List.map split l
+
+let distance a b =
+  let sa = SS.of_list a and sb = SS.of_list b in
+  SS.cardinal (SS.union (SS.diff sa sb) (SS.diff sb sa))
+
+let rank = function Exact _ -> 0 | Approx _ -> 1 | Unrelated -> 2
+
+(* Exact structural match first, then the closest abstraction, then file order. *)
+let choose_analysis ~classify current analyses =
+  List.mapi
+    (fun i (abs, entries) ->
+       let plan = classify entries in
+       ((rank plan, distance abs current, i), (i, abs, entries, plan)))
+    analyses
+  |> List.sort (fun (k1, _) (k2, _) -> compare k1 k2)
+  |> function (_, best) :: _ -> Some best | [] -> None
+
+let show_scopes l = "[" ^ String.concat ", " l ^ "]"
+
+let abstraction_key param =
+  let info = Analysis.info_of_param param in
+  Scope.Map.fold
+    (fun scope abstracted acc ->
+       if abstracted && scope <> info.Analysis.top
+       then NativeInput.scope_atom scope :: acc else acc)
+    info.Analysis.abstraction_map []
+  |> List.sort_uniq compare
+
+
+let load_cached_invariants sys param =
   let own = NativeInput.cache_file_of_scope (TSys.scope_of_trans_sys sys) in
+  let current = abstraction_key param in
   if Sys.file_exists own then (
     match read_cache_file own with
-    | Some sexps -> install_cached sys sexps (classify_cache sys sexps)
     | None ->
-      KEvent.log L_debug "Cache: could not read %s." own ;
+      KEvent.log L_note "Cache: could not read %s." own ;
       sys
-  ) else
-    (* No cache under this node's name. If the node was renamed, another
-       node's file may match this one up to renaming. Accept only an exact
-       match, so an unrelated node's cache is never borrowed on a guess. *)
+    | Some sexps -> (
+      match choose_analysis ~classify:(classify_cache sys) current
+              (analyses_of sexps) with
+      | None ->
+        KEvent.log L_note "Cache: %s holds no analyses." own ;
+        sys
+      | Some (i, abs, entries, plan) ->
+        KEvent.log L_note
+          "Cache: using recorded analysis %d (abstracted: %s)%s." (i + 1)
+          (show_scopes abs)
+          ( if distance abs current = 0 then ""
+            else Format.sprintf "; this analysis abstracts %s" (show_scopes current) ) ;
+        install_cached sys entries plan))
+  else
+    (* No file under this node's name: it may have been renamed. Accept only
+       an exact structural match, in any recorded analysis of another file. *)
+    let rec first_exact = function
+      | [] -> None
+      | (_, entries) :: more -> (
+        match classify_cache sys entries with
+        | Exact _ as plan -> Some (entries, plan)
+        | Approx _ | Unrelated -> first_exact more)
+    in
     let rec try_siblings = function
       | [] ->
-        KEvent.log L_debug
-          "Cache: nothing cached for node %s, and no other node's cache matches it \
-           up to renaming."
+        KEvent.log L_note
+          "Cache: nothing cached for node %s, and no other node's cache \
+           matches it up to renaming."
           (String.concat "." (TSys.scope_of_trans_sys sys)) ;
         sys
       | f :: rest -> (
         match read_cache_file f with
+        | None -> try_siblings rest
         | Some sexps -> (
-          match classify_cache sys sexps with
-          | Exact _ as plan ->
-            KEvent.log L_debug
+          match first_exact (analyses_of sexps) with
+          | Some (entries, plan) ->
+            KEvent.log L_note
               "Cache: no file for this node; using %s (matches up to renaming)." f ;
-            install_cached sys sexps plan
-          | Approx _ | Unrelated -> try_siblings rest)
-        | None -> try_siblings rest)
+            install_cached sys entries plan
+          | None -> try_siblings rest))
     in
     try_siblings (sibling_cache_files ~except:own)

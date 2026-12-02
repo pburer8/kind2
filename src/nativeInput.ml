@@ -911,6 +911,17 @@ let cache_file_of_scope scope =
   cache_file_prefix () ^ "." ^ sanitize_for_filename (String.concat "." scope)
   ^ ".txt"
 
+let scope_atom scope = sanitize_for_filename (String.concat "." scope)
+
+(* Write the whole node file at once; the rename keeps readers from ever
+   seeing a half-written file. *)
+let write_cache_file path analyses =
+  let tmp = path ^ ".tmp" in
+  let oc = open_out_bin tmp in
+  List.iter (fun t -> output_string oc t ; output_char oc '\n') analyses ;
+  close_out oc ;
+  Sys.rename tmp path
+
 (* 
    Local Variables:
    compile-command: "make -C .. -k"

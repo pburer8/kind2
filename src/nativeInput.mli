@@ -62,6 +62,10 @@ val is_call_symbol : string -> bool
 
 val call_symbols : TransSys.t -> (string * string list) list
 
+val scope_atom : string list -> string
+
+val write_cache_file : string -> string list -> unit
+
 (* 
    Local Variables:
    compile-command: "make -C .. -k"
