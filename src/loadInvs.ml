@@ -41,8 +41,6 @@ let add_as_candidate os_invs sys =
   let props = props @ (TSys.get_properties sys) in
   TSys.set_subsystem_properties sys (TSys.scope_of_trans_sys sys) props
 
-let sv_key sv = Format.asprintf "%a" StateVar.pp_print_state_var sv
-
 let str = HString.string_of_hstring
 
 (* Identity of a state variable: the same printer the cache writer uses. *)

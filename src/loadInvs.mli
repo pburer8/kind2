@@ -18,3 +18,7 @@
 
 (** Load cached invariants *)
 val load_cached_invariants : TransSys.t -> Analysis.param -> TransSys.t
+
+(** Callee scopes abstracted by their contracts in this analysis (the top
+   itself excluded), as sorted file-safe atoms. *)
+val abstraction_key : Analysis.param -> string list

@@ -922,17 +922,6 @@ module RunMCS: PostAnalysis = struct
     )
 end
 
-(* Callee scopes abstracted by their contracts in this analysis (the top
-   itself excluded), as sorted file-safe atoms. *)
-let abstraction_key param =
-  let info = Analysis.info_of_param param in
-  Scope.Map.fold
-    (fun scope abstracted acc ->
-       if abstracted && scope <> info.Analysis.top
-       then NativeInput.scope_atom scope :: acc else acc)
-    info.Analysis.abstraction_map []
-  |> List.sort_uniq compare
-
 (* Input newest first. Keeps the newest entry per key, returns oldest first. *)
 let dedupe_by_key items =
   let seen = Hashtbl.create 8 in
@@ -982,7 +971,7 @@ module RunCacheInvs : PostAnalysis = struct
         mk_dir (Flags.output_dir ()) ;
         let variants =
           past
-          |> List.map (fun r -> (abstraction_key r.Analysis.param, r))
+          |> List.map (fun r -> (LoadInvs.abstraction_key r.Analysis.param, r))
           |> dedupe_by_key
         in
         let written, failed =
